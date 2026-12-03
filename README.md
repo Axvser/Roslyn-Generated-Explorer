@@ -63,7 +63,7 @@ Open **Roslyn Generated Explorer** in the Explorer sidebar and expand a solution
 
 ## How it works
 
-A small C# sidecar opens your solution with `MSBuildWorkspace` and calls `GetSourceGeneratedDocumentsAsync()`. For the semantic view it writes the selected TFM's files to a hidden `obj/roslyn-generated` folder inside the project, adds workspace `files.exclude` and `explorer.autoRevealExclude` entries so the folder stays hidden and is never auto-revealed, and adds a temporary `obj/<Project>.csproj.roslyn-explorer.targets` that applies only to the C# project system's design-time builds: its root property points at that folder, the files join `Compile`, and the analyzers are removed for that pass, so there is no duplicate generated copy. The folder has its own `.gitignore`. The sidecar's own evaluation opts out, so reloads keep seeing the real analyzers. The targets file is removed when the extension deactivates. Snapshots are stored in workspace storage; pre-existing `EmitCompilerGeneratedFiles` output is used as a cold-start fallback.
+A small C# sidecar opens your solution with `MSBuildWorkspace` and calls `GetSourceGeneratedDocumentsAsync()`. For the semantic view it writes the selected TFM's files to a hidden `obj/roslyn-generated` folder inside the project, adds user-level `files.exclude` and `explorer.autoRevealExclude` entries so the folder stays hidden and is never auto-revealed, and adds a temporary `obj/<Project>.csproj.roslyn-explorer.targets` that applies only to the C# project system's design-time builds: its root property points at that folder, the files join `Compile`, and the analyzers are removed for that pass, so there is no duplicate generated copy. The folder has its own `.gitignore`. The sidecar's own evaluation opts out, so reloads keep seeing the real analyzers. The targets file is removed when the extension deactivates. Snapshots are stored in workspace storage; pre-existing `EmitCompilerGeneratedFiles` output is used as a cold-start fallback.
 
 ## Settings
 
@@ -91,7 +91,7 @@ A small C# sidecar opens your solution with `MSBuildWorkspace` and calls `GetSou
 ## Limitations
 
 - A source-generator assembly must have been built once, like any analyzer; the consuming project itself does not need a build or `EmitCompilerGeneratedFiles`.
-- Generated sources live in `<Project>/obj/roslyn-generated` with its own `.gitignore`; the extension adds workspace `files.exclude` and `explorer.autoRevealExclude` entries for it, so it stays hidden and is never auto-revealed.
+- Generated sources live in `<Project>/obj/roslyn-generated` with its own `.gitignore`; the extension adds user-level `files.exclude` and `explorer.autoRevealExclude` entries for it, so it stays hidden and is never auto-revealed.
 - The semantic view atomically re-writes the project file with identical bytes when the design-time view needs a reload; its content never changes and normal builds are unaffected.
 - Adding or removing a generated file triggers one design-time reload; content-only changes do not.
 - The first open of a project's generated files waits for that design-time reload so the file is associated with the C# project.

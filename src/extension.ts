@@ -1172,33 +1172,58 @@ async function ensureGeneratedRoot(projectPath: string): Promise<void> {
 }
 
 async function ensureExplorerExclude(): Promise<void> {
-  const files = vscode.workspace.getConfiguration('files');
-  if (typeof files.update === 'function') {
-    try {
-      const current = files.get<Record<string, boolean>>('exclude') || {};
-      if (!current['**/obj/roslyn-generated'] || current['**/.roslyn-generated'] !== undefined) {
-        const next = { ...current };
-        delete next['**/.roslyn-generated'];
-        next['**/obj/roslyn-generated'] = true;
-        await files.update('exclude', next, vscode.ConfigurationTarget.Workspace);
+  await moveSettingToUser('files', 'exclude');
+  await moveSettingToUser('explorer', 'autoRevealExclude');
+}
+
+async function moveSettingToUser(section: string, key: string): Promise<void> {
+  const config = vscode.workspace.getConfiguration(section);
+  if (typeof config.update !== 'function' || typeof config.inspect !== 'function') {
+    return;
+  }
+  const inspected = config.inspect<Record<string, boolean>>(key);
+  if (!inspected) {
+    return;
+  }
+  const defaults = inspected.defaultValue || {};
+  const workspaceValue = inspected.workspaceValue;
+  if (workspaceValue && typeof workspaceValue === 'object') {
+    const cleaned: Record<string, boolean> = { ...workspaceValue };
+    for (const [pattern, value] of Object.entries(cleaned)) {
+      if (
+        defaults[pattern] === value ||
+        pattern === '**/.roslyn-generated' ||
+        pattern === '**/obj/roslyn-generated'
+      ) {
+        delete cleaned[pattern];
       }
-    } catch {
-      // best effort
+    }
+    if (Object.keys(cleaned).length !== Object.keys(workspaceValue).length) {
+      try {
+        await config.update(
+          key,
+          Object.keys(cleaned).length ? cleaned : undefined,
+          vscode.ConfigurationTarget.Workspace
+        );
+      } catch {
+        // best effort
+      }
     }
   }
-  const explorer = vscode.workspace.getConfiguration('explorer');
-  if (typeof explorer.update === 'function') {
-    try {
-      const current = explorer.get<Record<string, boolean>>('autoRevealExclude') || {};
-      if (!current['**/obj/roslyn-generated'] || current['**/.roslyn-generated'] !== undefined) {
-        const next = { ...current };
-        delete next['**/.roslyn-generated'];
-        next['**/obj/roslyn-generated'] = true;
-        await explorer.update('autoRevealExclude', next, vscode.ConfigurationTarget.Workspace);
-      }
-    } catch {
-      // best effort
-    }
+  const globalValue = inspected.globalValue || {};
+  if (
+    globalValue['**/obj/roslyn-generated'] &&
+    globalValue['**/.roslyn-generated'] === undefined
+  ) {
+    return;
+  }
+  const next: Record<string, boolean> = { ...globalValue };
+  delete next['**/.roslyn-generated'];
+  next['**/obj/roslyn-generated'] = true;
+  try {
+    await config.update(key, next, vscode.ConfigurationTarget.Global);
+  } catch {
+    // best effort
   }
 }
 
