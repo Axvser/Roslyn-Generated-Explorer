@@ -929,7 +929,7 @@ async function ensureProjectCacheLoaded(projectPath) {
 }
 
 function generatedRoot(projectPath: string): string {
-  return path.join(path.dirname(normalizePath(projectPath)), '.roslyn-generated');
+  return path.join(path.dirname(normalizePath(projectPath)), 'obj', 'roslyn-generated');
 }
 
 function safeSegment(value: unknown): string {
@@ -1118,23 +1118,41 @@ async function cleanupStaleExtensionTargets(projectPaths: string[]): Promise<voi
       continue;
     }
     checkedExtensionTargets.add(normalized);
+    let touched = false;
     const file = extensionTargetsPath(normalized);
-    let xml: string;
+    let xml: string | null = null;
     try {
       xml = await fs.promises.readFile(file, 'utf8');
     } catch {
-      continue;
+      xml = null;
     }
-    const match = /<RoslynGeneratedExplorerRoot>([^<]*)<\/RoslynGeneratedExplorerRoot>/.exec(xml);
-    const root = match ? unescapeXml(match[1]) : '';
-    if (root && normalizePath(root) === normalizePath(generatedRoot(normalized))) {
-      continue;
+    if (xml !== null) {
+      const match = /<RoslynGeneratedExplorerRoot>([^<]*)<\/RoslynGeneratedExplorerRoot>/.exec(xml);
+      const root = match ? unescapeXml(match[1]) : '';
+      if (!root || normalizePath(root) !== normalizePath(generatedRoot(normalized))) {
+        try {
+          await fs.promises.rm(file, { force: true });
+          touched = true;
+        } catch {
+          // best effort
+        }
+      }
     }
-    try {
-      await fs.promises.rm(file, { force: true });
-      await touchProject(normalized);
-    } catch {
-      // best effort
+    const legacy = path.join(path.dirname(normalized), '.roslyn-generated');
+    if (fs.existsSync(legacy)) {
+      try {
+        await fs.promises.rm(legacy, { recursive: true, force: true });
+        touched = true;
+      } catch {
+        // best effort
+      }
+    }
+    if (touched) {
+      try {
+        await touchProject(normalized);
+      } catch {
+        // best effort
+      }
     }
   }
 }
@@ -1157,13 +1175,12 @@ async function ensureExplorerExclude(): Promise<void> {
   const files = vscode.workspace.getConfiguration('files');
   if (typeof files.update === 'function') {
     try {
-      const exclude = files.get<Record<string, boolean>>('exclude') || {};
-      if (!exclude['**/.roslyn-generated']) {
-        await files.update(
-          'exclude',
-          { ...exclude, '**/.roslyn-generated': true },
-          vscode.ConfigurationTarget.Workspace
-        );
+      const current = files.get<Record<string, boolean>>('exclude') || {};
+      if (!current['**/obj/roslyn-generated'] || current['**/.roslyn-generated'] !== undefined) {
+        const next = { ...current };
+        delete next['**/.roslyn-generated'];
+        next['**/obj/roslyn-generated'] = true;
+        await files.update('exclude', next, vscode.ConfigurationTarget.Workspace);
       }
     } catch {
       // best effort
@@ -1172,14 +1189,12 @@ async function ensureExplorerExclude(): Promise<void> {
   const explorer = vscode.workspace.getConfiguration('explorer');
   if (typeof explorer.update === 'function') {
     try {
-      const autoRevealExclude =
-        explorer.get<Record<string, boolean>>('autoRevealExclude') || {};
-      if (!autoRevealExclude['**/.roslyn-generated']) {
-        await explorer.update(
-          'autoRevealExclude',
-          { ...autoRevealExclude, '**/.roslyn-generated': true },
-          vscode.ConfigurationTarget.Workspace
-        );
+      const current = explorer.get<Record<string, boolean>>('autoRevealExclude') || {};
+      if (!current['**/obj/roslyn-generated'] || current['**/.roslyn-generated'] !== undefined) {
+        const next = { ...current };
+        delete next['**/.roslyn-generated'];
+        next['**/obj/roslyn-generated'] = true;
+        await explorer.update('autoRevealExclude', next, vscode.ConfigurationTarget.Workspace);
       }
     } catch {
       // best effort
