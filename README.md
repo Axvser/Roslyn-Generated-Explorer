@@ -19,7 +19,8 @@ Source generators run inside the compiler, so their output never reaches the Exp
 - **Real C# files.** Open one and the C# extension provides semantic colors, CodeLens references and navigation, just like any other `.cs`.
 - **A tree that mirrors your code**: solution → project → TFM → analyzers / generated files.
 - **Fast after the first look**: per-TFM snapshots are cached and refreshed in the background.
-- **Live updates**: saving a source file regenerates the affected tree in place.
+- **Live updates**: saving a source file regenerates the affected tree in place; adding or removing a generated file reloads the design-time project automatically.
+- **Watched inputs**: `AdditionalFiles` are watched too, including files outside the project directory.
 
 ```text
 YourSolution.slnx
@@ -89,9 +90,10 @@ A small C# sidecar opens your solution with `MSBuildWorkspace` and calls `GetSou
 
 ## Limitations
 
-- `AdditionalFiles` outside the project directory are not watched; reload manually.
+- A source-generator assembly must have been built once, like any analyzer; the consuming project itself does not need a build or `EmitCompilerGeneratedFiles`.
 - Generated sources are materialised in the extension's global storage, not under `obj/`; the Explorer stays clean.
-- The semantic view touches the project file once so the C# project system reloads; normal builds are unaffected.
+- The semantic view atomically re-writes the project file with identical bytes when the design-time view needs a reload; its content never changes and normal builds are unaffected.
+- Adding or removing a generated file triggers one design-time reload; content-only changes do not.
 - A project-file change reloads the shared solution (roughly one first-open).
 - The bundled sidecar is framework-dependent and needs the .NET 10 runtime.
 

@@ -35,6 +35,7 @@ export interface TfmResult {
   tfm: string;
   analyzers: string[];
   docs: GeneratedDoc[];
+  additionalFiles?: string[];
   elapsedMs: number;
   project?: string;
 }
@@ -95,6 +96,7 @@ export interface TfmState {
   promise: Promise<unknown> | null;
   analyzers: string[];
   docs: GeneratedDoc[];
+  additionalFiles: string[];
   error: unknown;
 }
 

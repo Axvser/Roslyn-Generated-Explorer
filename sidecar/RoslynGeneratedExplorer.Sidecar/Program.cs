@@ -73,6 +73,7 @@ internal sealed class SidecarResponse
     public long ElapsedMs { get; set; }
     public List<string>? Tfms { get; set; }
     public List<string>? Analyzers { get; set; }
+    public List<string>? AdditionalFiles { get; set; }
     public List<GeneratedDoc>? Docs { get; set; }
     public List<TfmResult>? Results { get; set; }
     public List<SolutionProjectInfo>? Projects { get; set; }
@@ -98,6 +99,7 @@ internal sealed record TfmResult(
     long ElapsedMs)
 {
     public string? Project { get; init; }
+    public List<string> AdditionalFiles { get; init; } = [];
 }
 
 internal sealed class TargetRef
@@ -199,7 +201,10 @@ internal sealed class WorkspaceSession : IDisposable
         var started = Stopwatch.StartNew();
         var analyzers = Util.AnalyzerNames(project);
         var docs = await Util.GeneratedDocsAsync(project);
-        return new TfmResult(tfm, analyzers, docs, started.ElapsedMilliseconds);
+        return new TfmResult(tfm, analyzers, docs, started.ElapsedMilliseconds)
+        {
+            AdditionalFiles = Util.AdditionalFiles(project),
+        };
     }
 
     public async Task<List<TfmResult>> SnapshotTfmsAsync(IEnumerable<string> tfms)
@@ -398,6 +403,7 @@ internal sealed class SolutionSession : IDisposable
         return new TfmResult(tfm, analyzers, docs, started.ElapsedMilliseconds)
         {
             Project = path,
+            AdditionalFiles = Util.AdditionalFiles(project),
         };
     }
 
@@ -577,6 +583,7 @@ internal static class SolutionDaemon
                 Project = result.Project,
                 Tfm = result.Tfm,
                 Analyzers = result.Analyzers,
+                AdditionalFiles = result.AdditionalFiles,
                 Docs = result.Docs,
                 ElapsedMs = result.ElapsedMs,
             };
@@ -835,6 +842,7 @@ internal static class Daemon
                 Project = _session.ProjectName,
                 Tfm = result.Tfm,
                 Analyzers = result.Analyzers,
+                AdditionalFiles = result.AdditionalFiles,
                 Docs = result.Docs,
                 ElapsedMs = result.ElapsedMs,
             };
@@ -979,6 +987,7 @@ internal static class OneShot
                 Tfm = result.Tfm,
                 Tfms = tfms,
                 Analyzers = result.Analyzers,
+                AdditionalFiles = result.AdditionalFiles,
                 Docs = result.Docs,
                 ElapsedMs = started.ElapsedMilliseconds,
             };
@@ -1128,6 +1137,17 @@ internal static class Util
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public static List<string> AdditionalFiles(Project project)
+    {
+        return project.AdditionalDocuments
+            .Select(document => document.FilePath)
+            .Where(path => !string.IsNullOrEmpty(path))
+            .Select(path => path!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 

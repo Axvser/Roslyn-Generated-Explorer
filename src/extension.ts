@@ -644,7 +644,16 @@ class GeneratedTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
     this.semanticEmitter.fire(undefined);
     if (persist && config().csharpSemantics && this.materialized.has(key)) {
-      materializeTfm(projectPath, tfm).catch(() => {});
+      const signature = generatedSignature(projectPath, tfm);
+      const previous = materializedSignatures.get(key);
+      const changed = previous !== undefined && previous !== signature;
+      materializedSignatures.set(key, signature);
+      const job = materializeTfm(projectPath, tfm);
+      if (changed) {
+        job.then(() => touchProject(projectPath)).catch(() => undefined);
+      } else {
+        job.catch(() => undefined);
+      }
     }
     if (persist) {
       cache.saveTfm(projectPath, tfm, analyzers, docs);
@@ -972,6 +981,63 @@ function generatedDiskPath(info: DocInfo): string {
 }
 
 const materializeJobs = new Map<string, Promise<void>>();
+const materializedSignatures = new Map<string, string>();
+
+function generatedSignature(projectPath: string, tfm: string): string {
+  const normalized = normalizePath(projectPath);
+  const items: string[] = [];
+  for (const info of provider.docInfo.values()) {
+    if (normalizePath(info.projectPath) !== normalized || info.tfm !== tfm) {
+      continue;
+    }
+    items.push(
+      `${info.generatorAssembly || ''}|${info.generatorType || ''}|${info.hintName || info.fileName || ''}`
+    );
+  }
+  return items.sort().join('\u0000');
+}
+
+function generatedFilesExist(projectPath: string, tfm: string): boolean {
+  const normalized = normalizePath(projectPath);
+  for (const info of provider.docInfo.values()) {
+    if (normalizePath(info.projectPath) !== normalized || info.tfm !== tfm) {
+      continue;
+    }
+    if (!fs.existsSync(generatedDiskPath(info))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function pruneGeneratedTfm(
+  projectPath: string,
+  tfm: string,
+  expected: Set<string>
+): Promise<void> {
+  const root = path.join(
+    generatedRoot(projectPath),
+    safeSegment(config().configuration),
+    safeSegment(tfm)
+  );
+  const walk = async (directory: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile() && entry.name.endsWith('.cs') && !expected.has(normalizePath(full))) {
+        await fs.promises.rm(full, { force: true }).catch(() => undefined);
+      }
+    }
+  };
+  await walk(root);
+}
 
 async function writeGeneratedFile(file: string, content: string): Promise<void> {
   try {
@@ -993,6 +1059,7 @@ function materializeTfm(projectPath, tfm): Promise<void> {
   const previous = materializeJobs.get(key) || Promise.resolve();
   const next = previous.catch(() => undefined).then(async () => {
     const normalized = normalizePath(projectPath);
+    const expected = new Set<string>();
     for (const [uriKey, info] of provider.docInfo.entries()) {
       if (normalizePath(info.projectPath) !== normalized || info.tfm !== tfm) {
         continue;
@@ -1001,8 +1068,11 @@ function materializeTfm(projectPath, tfm): Promise<void> {
       if (content === undefined) {
         continue;
       }
-      await writeGeneratedFile(generatedDiskPath(info), content);
+      const file = generatedDiskPath(info);
+      expected.add(normalizePath(file));
+      await writeGeneratedFile(file, content);
     }
+    await pruneGeneratedTfm(projectPath, tfm, expected);
   });
   materializeJobs.set(key, next);
   void next.then(
@@ -1174,8 +1244,10 @@ async function ensureCSharpSemantics(info, uri) {
     return;
   }
   provider.materialized.add(key);
+  const hadAllFiles = generatedFilesExist(info.projectPath, info.tfm);
   await materializeTfm(info.projectPath, info.tfm);
-  if (await ensureExtensionTargets(info.projectPath)) {
+  materializedSignatures.set(key, generatedSignature(info.projectPath, info.tfm));
+  if ((await ensureExtensionTargets(info.projectPath)) || !hadAllFiles) {
     await touchProject(info.projectPath);
   }
 }
@@ -2173,6 +2245,8 @@ function sessionFor(projectPath: string): Session {
       tfms: [],
       tfmStates: new Map(),
       watchers: null,
+      additionalFiles: new Set(),
+      additionalWatchers: new Map(),
       timer: null,
       queuedFiles: new Map(),
       queuedReload: false,
@@ -2397,7 +2471,14 @@ function ensureTfmDocs(projectPath, tfm) {
     return state.promise;
   }
 
-  state = { status: 'loading', promise: null, analyzers: [], docs: [], error: null };
+  state = {
+    status: 'loading',
+    promise: null,
+    analyzers: [],
+    docs: [],
+    additionalFiles: [],
+    error: null,
+  };
   session.tfmStates.set(tfm, state);
 
   state.promise = (async () => {
@@ -2450,13 +2531,16 @@ function applyTfmResult(session, result) {
     promise: null,
     analyzers: [],
     docs: [],
+    additionalFiles: [],
     error: null,
   };
   state.status = 'loaded';
   state.analyzers = result.analyzers || [];
   state.docs = result.docs || [];
+  state.additionalFiles = result.additionalFiles || [];
   state.error = null;
   session.tfmStates.set(result.tfm, state);
+  watchAdditionalFiles(session, state.additionalFiles);
   provider.setTfmResult(session.projectPath, result.tfm, {
     analyzers: state.analyzers,
     docs: state.docs,
@@ -2545,6 +2629,40 @@ async function reloadProject(projectPath) {
   );
 }
 
+function watchAdditionalFiles(session, files: string[]): void {
+  if (!config().autoRefresh) {
+    return;
+  }
+  if (!session.additionalWatchers) {
+    session.additionalWatchers = new Map();
+  }
+  for (const raw of files) {
+    const file = normalizePath(raw);
+    if (!file || session.additionalWatchers.has(file)) {
+      continue;
+    }
+    session.additionalFiles?.add(file);
+    try {
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(path.dirname(file), path.basename(file))
+      );
+      const mark = () => {
+        if (!config().autoRefresh) {
+          return;
+        }
+        session.queuedReload = true;
+        scheduleSessionRefresh(session);
+      };
+      watcher.onDidChange(mark);
+      watcher.onDidCreate(mark);
+      watcher.onDidDelete(mark);
+      session.additionalWatchers.set(file, watcher);
+    } catch {
+      // best effort
+    }
+  }
+}
+
 function ensureWatchers(session) {
   if (session.watchers || !config().autoRefresh) {
     return;
@@ -2575,6 +2693,15 @@ function ensureWatchers(session) {
 }
 
 function disposeWatchers(session) {
+  if (session.additionalWatchers) {
+    for (const watcher of session.additionalWatchers.values()) {
+      watcher.dispose();
+    }
+    session.additionalWatchers.clear();
+  }
+  if (session.additionalFiles) {
+    session.additionalFiles.clear();
+  }
   if (!session.watchers) {
     return;
   }
