@@ -1230,7 +1230,7 @@ async function removeExtensionTargets() {
   }
 }
 
-async function ensureCSharpSemantics(info, uri) {
+async function ensureCSharpSemantics(info, uri): Promise<boolean> {
   const key = `${normalizePath(info.projectPath)}\u0000${info.tfm}`;
   if (provider.materialized.has(key)) {
     const file = generatedDiskPath(info);
@@ -1241,15 +1241,18 @@ async function ensureCSharpSemantics(info, uri) {
         await fs.promises.writeFile(file, content);
       }
     }
-    return;
+    return false;
   }
   provider.materialized.add(key);
   const hadAllFiles = generatedFilesExist(info.projectPath, info.tfm);
   await materializeTfm(info.projectPath, info.tfm);
   materializedSignatures.set(key, generatedSignature(info.projectPath, info.tfm));
-  if ((await ensureExtensionTargets(info.projectPath)) || !hadAllFiles) {
+  const targetsChanged = await ensureExtensionTargets(info.projectPath);
+  if (targetsChanged || !hadAllFiles) {
     await touchProject(info.projectPath);
+    return true;
   }
+  return false;
 }
 
 async function classifyViaSidecar(info) {  const projectPath = normalizePath(info.projectPath);
@@ -1887,7 +1890,14 @@ export function activate(context: vscode.ExtensionContext): void {
       const info = provider.docInfoFor(uri);
       if (info && config().csharpSemantics) {
         try {
-          await ensureCSharpSemantics(info, uri);
+          const reloading = await ensureCSharpSemantics(info, uri);
+          if (reloading) {
+            vscode.window.setStatusBarMessage(
+              'Roslyn Generated Explorer: waiting for the C# project to include the generated file…',
+              20000
+            );
+            await new Promise((resolve) => setTimeout(resolve, 15000));
+          }
           const fileUri = vscode.Uri.file(generatedDiskPath(info));
           const document = await vscode.workspace.openTextDocument(fileUri);
           await vscode.window.showTextDocument(document, { preview: true });

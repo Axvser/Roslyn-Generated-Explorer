@@ -94,6 +94,7 @@ A small C# sidecar opens your solution with `MSBuildWorkspace` and calls `GetSou
 - Generated sources are materialised in the extension's global storage, not under `obj/`; the Explorer stays clean.
 - The semantic view atomically re-writes the project file with identical bytes when the design-time view needs a reload; its content never changes and normal builds are unaffected.
 - Adding or removing a generated file triggers one design-time reload; content-only changes do not.
+- The first open of a project's generated files waits for that design-time reload so the file is associated with the C# project.
 - A project-file change reloads the shared solution (roughly one first-open).
 - The bundled sidecar is framework-dependent and needs the .NET 10 runtime.
 
