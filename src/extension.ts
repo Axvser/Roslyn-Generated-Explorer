@@ -1155,21 +1155,35 @@ async function ensureGeneratedRoot(projectPath: string): Promise<void> {
 
 async function ensureExplorerExclude(): Promise<void> {
   const files = vscode.workspace.getConfiguration('files');
-  if (typeof files.update !== 'function') {
-    return;
+  if (typeof files.update === 'function') {
+    try {
+      const exclude = files.get<Record<string, boolean>>('exclude') || {};
+      if (!exclude['**/.roslyn-generated']) {
+        await files.update(
+          'exclude',
+          { ...exclude, '**/.roslyn-generated': true },
+          vscode.ConfigurationTarget.Workspace
+        );
+      }
+    } catch {
+      // best effort
+    }
   }
-  const exclude = files.get<Record<string, boolean>>('exclude') || {};
-  if (exclude['**/.roslyn-generated']) {
-    return;
-  }
-  try {
-    await files.update(
-      'exclude',
-      { ...exclude, '**/.roslyn-generated': true },
-      vscode.ConfigurationTarget.Workspace
-    );
-  } catch {
-    // best effort
+  const explorer = vscode.workspace.getConfiguration('explorer');
+  if (typeof explorer.update === 'function') {
+    try {
+      const autoRevealExclude =
+        explorer.get<Record<string, boolean>>('autoRevealExclude') || {};
+      if (!autoRevealExclude['**/.roslyn-generated']) {
+        await explorer.update(
+          'autoRevealExclude',
+          { ...autoRevealExclude, '**/.roslyn-generated': true },
+          vscode.ConfigurationTarget.Workspace
+        );
+      }
+    } catch {
+      // best effort
+    }
   }
 }
 
@@ -1970,6 +1984,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const info = provider.docInfoFor(uri);
       if (info && config().csharpSemantics) {
         try {
+          await ensureExplorerExclude();
           const reloading = await ensureCSharpSemantics(info, uri);
           const filePath = generatedDiskPath(info);
           if (reloading) {
@@ -1986,6 +2001,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }
           const fileUri = vscode.Uri.file(filePath);
           const document = await vscode.workspace.openTextDocument(fileUri);
+          await ensureExplorerExclude();
           await vscode.window.showTextDocument(document, { preview: true });
           vscode.window.setStatusBarMessage(
             'Roslyn Generated Explorer: generated sources added to the C# design-time project',
