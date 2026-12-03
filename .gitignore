@@ -1,0 +1,8 @@
+node_modules/
+out/
+sidecar-dist/
+*.vsix
+bin/
+obj/
+*-out.txt
+.DS_Store

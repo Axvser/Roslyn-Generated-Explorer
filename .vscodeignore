@@ -1,0 +1,13 @@
+.vscode/**
+.github/**
+sidecar/**
+src/**
+node_modules/**
+out/**/*.map
+sidecar-dist/**/*.pdb
+sidecar-dist/**/*.xml
+tsconfig.json
+package-lock.json
+*-out.txt
+.gitignore
+*.vsix

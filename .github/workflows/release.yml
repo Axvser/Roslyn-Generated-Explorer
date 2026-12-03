@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect version change
+        id: version
+        shell: pwsh
+        run: |
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          $version = $package.version
+          "version=$version" >> $env:GITHUB_OUTPUT
+          $changed = $false
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $changed = $true
+          } else {
+            $before = "${{ github.event.before }}"
+            if ($before -and $before -ne ("0" * 40)) {
+              $previousText = git show "${before}:package.json" 2>$null | Out-String
+              $showExit = $LASTEXITCODE
+              if ($showExit -eq 0 -and $previousText.Trim()) {
+                $previousVersion = ($previousText | ConvertFrom-Json).version
+                $changed = ($previousVersion -ne $version)
+              } else {
+                $changed = $true
+              }
+            } else {
+              $changed = $true
+            }
+            $tag = "v$version"
+            $tagLine = git ls-remote --tags origin "refs/tags/$tag" 2>$null
+            if ([string]::IsNullOrWhiteSpace($tagLine)) {
+              $changed = $true
+            }
+          }
+          $LASTEXITCODE = 0
+          "changed=$($changed.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "version=$version changed=$changed"
+
+      - name: Setup Node.js
+        if: steps.version.outputs.changed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup .NET
+        if: steps.version.outputs.changed == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install and compile
+        if: steps.version.outputs.changed == 'true'
+        run: |
+          npm ci
+          npm run compile
+
+      - name: Build sidecar
+        if: steps.version.outputs.changed == 'true'
+        run: >
+          dotnet publish
+          sidecar/RoslynGeneratedExplorer.Sidecar/RoslynGeneratedExplorer.Sidecar.csproj
+          -c Release -o sidecar-dist
+
+      - name: Package VSIX
+        if: steps.version.outputs.changed == 'true'
+        run: >
+          npx --yes @vscode/vsce package
+          -o "roslyn-generated-explorer-${{ steps.version.outputs.version }}.vsix"
+
+      - name: Create GitHub Release
+        if: steps.version.outputs.changed == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }}
+          files: roslyn-generated-explorer-${{ steps.version.outputs.version }}.vsix
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

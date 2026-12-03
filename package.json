@@ -1,0 +1,224 @@
+{
+  "name": "roslyn-generated-explorer",
+  "displayName": "Roslyn Generated Explorer",
+  "description": "Browse Roslyn source-generator output across solutions, projects and target frameworks.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Axvser/Roslyn-Generated-Explorer.git"
+  },
+  "version": "1.0.0",
+  "publisher": "Axvser",
+  "engines": {
+    "vscode": "^1.49.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Runs MSBuild and a .NET sidecar against the workspace."
+    }
+  },
+  "main": "./out/extension.js",
+  "icon": "media/generated-mark-128.png",
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:roslynGeneratedExplorerView",
+    "onCommand:roslynGeneratedExplorer.show",
+    "onCommand:roslynGeneratedExplorer.showForFile",
+    "onCommand:roslynGeneratedExplorer.refresh",
+    "onCommand:roslynGeneratedExplorer.unload"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "roslyn-generated-csharp",
+        "aliases": [
+          "C# (generated)"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "roslyn-generated-csharp",
+        "scopeName": "source.roslyn-generated-csharp",
+        "path": "./syntaxes/roslyn-generated-csharp.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "roslynGeneratedExplorer.show",
+        "title": "Roslyn Generated Explorer: Show Generated Files"
+      },
+      {
+        "command": "roslynGeneratedExplorer.showForFile",
+        "title": "Roslyn Generated Explorer: Show Generated Files for This Project"
+      },
+      {
+        "command": "roslynGeneratedExplorer.refresh",
+        "title": "Roslyn Generated Explorer: Reload Project",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "roslynGeneratedExplorer.unload",
+        "title": "Roslyn Generated Explorer: Unload Project",
+        "icon": "$(close)"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "roslynGeneratedExplorerView",
+          "name": "Roslyn Generated Explorer"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "roslynGeneratedExplorer.refresh",
+          "when": "view == roslynGeneratedExplorerView",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "roslynGeneratedExplorer.refresh",
+          "when": "view == roslynGeneratedExplorerView && viewItem == roslynGeneratedExplorer.project",
+          "group": "inline"
+        },
+        {
+          "command": "roslynGeneratedExplorer.unload",
+          "when": "view == roslynGeneratedExplorerView && viewItem == roslynGeneratedExplorer.project",
+          "group": "inline"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "roslynGeneratedExplorer.showForFile",
+          "when": "resourceExtname == .csproj",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Roslyn Generated Explorer",
+      "properties": {
+        "roslynGeneratedExplorer.sidecarPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional sidecar override. Empty uses the bundled sidecar-dist, then the local development build."
+        },
+        "roslynGeneratedExplorer.dotnetPath": {
+          "type": "string",
+          "default": "dotnet",
+          "description": "dotnet executable used to run the sidecar."
+        },
+        "roslynGeneratedExplorer.configuration": {
+          "type": "string",
+          "default": "Debug",
+          "description": "MSBuild configuration used to evaluate the project."
+        },
+        "roslynGeneratedExplorer.autoRefresh": {
+          "type": "boolean",
+          "default": true,
+          "description": "Re-run generators as source files change and refresh the tree."
+        },
+        "roslynGeneratedExplorer.refreshDebounceMs": {
+          "type": "number",
+          "default": 350,
+          "minimum": 0,
+          "description": "Debounce, in milliseconds, before an automatic refresh is sent."
+        },
+        "roslynGeneratedExplorer.maxBufferMB": {
+          "type": "number",
+          "default": 256,
+          "minimum": 1,
+          "description": "Maximum size of a single sidecar response line, in MB. Raise it for very large generated outputs."
+        },
+        "roslynGeneratedExplorer.requestTimeoutMs": {
+          "type": "number",
+          "default": 120000,
+          "minimum": 1000,
+          "description": "Timeout for a single sidecar request, in milliseconds."
+        },
+        "roslynGeneratedExplorer.maxLoadedProjects": {
+          "type": "number",
+          "default": 4,
+          "minimum": 1,
+          "description": "How many projects keep a live sidecar. Least recently used ones are unloaded first."
+        },
+        "roslynGeneratedExplorer.autoLoadActiveProject": {
+          "type": "boolean",
+          "default": true,
+          "description": "Load generated files for the project owning the active editor, without expanding the tree."
+        },
+        "roslynGeneratedExplorer.maxDepth": {
+          "type": "number",
+          "default": 16,
+          "minimum": 1,
+          "description": "Maximum directory depth walked from the workspace root when discovering .csproj files."
+        },
+        "roslynGeneratedExplorer.otherSolutions": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show non-primary solutions as separate roots. When false, their projects appear under Other projects."
+        },
+        "roslynGeneratedExplorer.showUnlistedProjects": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show projects that belong to no solution under Other projects. Off matches the C# Project Details view."
+        },
+        "roslynGeneratedExplorer.preload": {
+          "type": "string",
+          "enum": [
+            "none",
+            "visible",
+            "all"
+          ],
+          "default": "visible",
+          "description": "Background preload: none = only on expand/active project; visible = projects visible under root groups plus expanded folders; all = every visible project."
+        },
+        "roslynGeneratedExplorer.preloadConcurrency": {
+          "type": "number",
+          "default": 2,
+          "minimum": 1,
+          "description": "How many projects preload at the same time."
+        },
+        "roslynGeneratedExplorer.cache": {
+          "type": "boolean",
+          "default": true,
+          "description": "Persist generated-file snapshots in workspace storage and show them instantly before a background refresh."
+        },
+        "roslynGeneratedExplorer.cacheMaxMB": {
+          "type": "number",
+          "default": 256,
+          "minimum": 1,
+          "description": "Maximum disk size of the snapshot cache, in MB."
+        },
+        "roslynGeneratedExplorer.solutionWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the primary solution once in a shared MSBuildWorkspace and reuse it for every project. Disable to use one sidecar per project."
+        },
+        "roslynGeneratedExplorer.csharpSemantics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Temporarily add generated sources to the project's design-time compilation so the C# extension treats them as normal .cs files. Uses obj/<Project>.csproj.roslyn-explorer.targets and removes it on deactivate."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -p . -w",
+    "package": "npx --yes @vscode/vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/vscode": "1.49.0",
+    "typescript": "^5.5.0"
+  }
+}
