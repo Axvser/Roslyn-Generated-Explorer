@@ -1127,18 +1127,22 @@ function touchProject(projectPath: string): Promise<void> {
 async function doTouchProject(normalized: string): Promise<void> {
   suppressedProjectEvents.add(normalized);
   setTimeout(() => suppressedProjectEvents.delete(normalized), 5000);
-  const marker = Buffer.from('\r\n<!-- roslyn-generated-explorer -->\r\n');
   try {
+    const first = await fs.promises.stat(normalized);
     const original = await fs.promises.readFile(normalized);
-    const appended = Buffer.concat([original, marker]);
-    await writeFileAtomic(normalized, appended, false);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    const current = await fs.promises.readFile(normalized);
-    if (current.equals(appended)) {
-      await writeFileAtomic(normalized, original, false);
+    const second = await fs.promises.stat(normalized);
+    if (
+      first.mtimeMs !== second.mtimeMs ||
+      first.size !== second.size ||
+      original.length !== second.size
+    ) {
+      return;
     }
+    // Replacing the file with identical bytes fires the project-system watcher
+    // without changing the project content.
+    await writeFileAtomic(normalized, original, true);
   } catch {
-    // best effort: leave the project file untouched if the atomic replace is not possible
+    // best effort
   }
 }
 
