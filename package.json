@@ -6,7 +6,7 @@
     "type": "git",
     "url": "https://github.com/Axvser/Roslyn-Generated-Explorer.git"
   },
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "Axvser",
   "engines": {
     "vscode": "^1.49.0"
