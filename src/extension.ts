@@ -45,7 +45,6 @@ let primarySolution: PrimarySolution | null = null;
 let solutionSession: SolutionSession | null = null;
 let solutionReloadTimer: NodeJS.Timeout | null = null;
 let extensionPath = '';
-let generatedRootBase = '';
 let lastDiscoveryFingerprint = '';
 const suppressedProjectEvents = new Set<string>();
 
@@ -929,15 +928,8 @@ async function ensureProjectCacheLoaded(projectPath) {
   }
 }
 
-function projectKey(projectPath: string): string {
-  return crypto.createHash('sha1').update(normalizePath(projectPath)).digest('hex');
-}
-
 function generatedRoot(projectPath: string): string {
-  const base =
-    generatedRootBase ||
-    path.join(path.dirname(normalizePath(projectPath)), '.roslyn-generated');
-  return path.join(base, 'roslyn-generated-sources', projectKey(projectPath));
+  return path.join(path.dirname(normalizePath(projectPath)), '.roslyn-generated');
 }
 
 function safeSegment(value: unknown): string {
@@ -1058,6 +1050,7 @@ function materializeTfm(projectPath, tfm): Promise<void> {
   const key = `${normalizePath(projectPath)}\u0000${tfm}`;
   const previous = materializeJobs.get(key) || Promise.resolve();
   const next = previous.catch(() => undefined).then(async () => {
+    await ensureGeneratedRoot(projectPath);
     const normalized = normalizePath(projectPath);
     const expected = new Set<string>();
     for (const [uriKey, info] of provider.docInfo.entries()) {
@@ -1134,7 +1127,7 @@ async function cleanupStaleExtensionTargets(projectPaths: string[]): Promise<voi
     }
     const match = /<RoslynGeneratedExplorerRoot>([^<]*)<\/RoslynGeneratedExplorerRoot>/.exec(xml);
     const root = match ? unescapeXml(match[1]) : '';
-    if (root && fs.existsSync(root)) {
+    if (root && normalizePath(root) === normalizePath(generatedRoot(normalized))) {
       continue;
     }
     try {
@@ -1146,7 +1139,42 @@ async function cleanupStaleExtensionTargets(projectPaths: string[]): Promise<voi
   }
 }
 
+async function ensureGeneratedRoot(projectPath: string): Promise<void> {
+  const root = generatedRoot(projectPath);
+  await fs.promises.mkdir(root, { recursive: true });
+  try {
+    await fs.promises.writeFile(
+      path.join(root, '.gitignore'),
+      '# Roslyn Generated Explorer materialized sources\n*\n',
+      { flag: 'wx' }
+    );
+  } catch {
+    // already present
+  }
+}
+
+async function ensureExplorerExclude(): Promise<void> {
+  const files = vscode.workspace.getConfiguration('files');
+  if (typeof files.update !== 'function') {
+    return;
+  }
+  const exclude = files.get<Record<string, boolean>>('exclude') || {};
+  if (exclude['**/.roslyn-generated']) {
+    return;
+  }
+  try {
+    await files.update(
+      'exclude',
+      { ...exclude, '**/.roslyn-generated': true },
+      vscode.ConfigurationTarget.Workspace
+    );
+  } catch {
+    // best effort
+  }
+}
+
 async function ensureExtensionTargets(projectPath: string): Promise<boolean> {
+  await ensureGeneratedRoot(projectPath);
   const file = extensionTargetsPath(projectPath);
   const root = escapeXml(generatedRoot(projectPath));
   const configuration = escapeXml(safeSegment(config().configuration));
@@ -1251,6 +1279,61 @@ async function ensureCSharpSemantics(info, uri): Promise<boolean> {
   if (targetsChanged || !hadAllFiles) {
     await touchProject(info.projectPath);
     return true;
+  }
+  return false;
+}
+
+let csharpApiPromise: Promise<any | null> | null = null;
+
+async function getCSharpApi(): Promise<any | null> {
+  if (!csharpApiPromise) {
+    csharpApiPromise = (async () => {
+      try {
+        const extension = vscode.extensions.getExtension('ms-dotnettools.csharp');
+        return extension ? await extension.activate() : null;
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return csharpApiPromise;
+}
+
+async function waitForProjectMembership(filePath: string, timeoutMs = 30000): Promise<boolean> {
+  const api = await getCSharpApi();
+  const send = api?.experimental?.sendServerRequest;
+  if (typeof send !== 'function') {
+    return true;
+  }
+  if (typeof api.initializationFinished === 'function') {
+    try {
+      await api.initializationFinished();
+    } catch {
+      // continue; the request below will fail fast if the server is unavailable
+    }
+  }
+  const uri = vscode.Uri.file(filePath).toString();
+  const token = new vscode.CancellationTokenSource().token;
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const result = await send(
+        { method: 'textDocument/_vs_getProjectContexts' },
+        { _vs_textDocument: { uri } },
+        token
+      );
+      const contexts = result?._vs_projectContexts || [];
+      if (
+        contexts.some(
+          (context) => context && context._vs_id && !context._vs_is_miscellaneous
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return false;
 }
@@ -1738,12 +1821,9 @@ export function activate(context: vscode.ExtensionContext): void {
   status.command = 'roslynGeneratedExplorer.show';
   cache.configure(context);
   extensionPath = context.extensionPath;
-  generatedRootBase =
-    context.globalStorageUri?.fsPath ||
-    context.storageUri?.fsPath ||
-    path.join(extensionPath, '.roslyn-generated');
   provider = new GeneratedTreeProvider();
   lastDiscoveryFingerprint = '';
+  void ensureExplorerExclude();
   if (context.extensionPath) {
     const icon = (name) => vscode.Uri.file(path.join(context.extensionPath, 'media', name));
     provider.icons = {
@@ -1891,14 +1971,20 @@ export function activate(context: vscode.ExtensionContext): void {
       if (info && config().csharpSemantics) {
         try {
           const reloading = await ensureCSharpSemantics(info, uri);
+          const filePath = generatedDiskPath(info);
           if (reloading) {
             vscode.window.setStatusBarMessage(
               'Roslyn Generated Explorer: waiting for the C# project to include the generated file…',
-              20000
+              35000
             );
-            await new Promise((resolve) => setTimeout(resolve, 15000));
+            const ready = await waitForProjectMembership(filePath);
+            if (!ready) {
+              output.appendLine(
+                `project membership was not confirmed for ${info.hintName}; opening anyway`
+              );
+            }
           }
-          const fileUri = vscode.Uri.file(generatedDiskPath(info));
+          const fileUri = vscode.Uri.file(filePath);
           const document = await vscode.workspace.openTextDocument(fileUri);
           await vscode.window.showTextDocument(document, { preview: true });
           vscode.window.setStatusBarMessage(
