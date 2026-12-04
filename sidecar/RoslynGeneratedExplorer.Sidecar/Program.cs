@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -34,10 +37,146 @@ internal static class JsonOptions
     };
 }
 
+internal sealed class AnalyzerShadow : IDisposable
+{
+    private readonly string _root;
+    private readonly Dictionary<string, string> _directories = new(StringComparer.OrdinalIgnoreCase);
+
+    public AnalyzerShadow()
+    {
+        _root = Path.Combine(
+            Path.GetTempPath(),
+            "RoslynGeneratedExplorer",
+            Guid.NewGuid().ToString("N"));
+        Loader = new ShadowLoader();
+    }
+
+    public IAnalyzerAssemblyLoader Loader { get; }
+
+    public string Copy(string analyzerPath)
+    {
+        var directory = Path.GetDirectoryName(analyzerPath);
+        var fileName = Path.GetFileName(analyzerPath);
+        if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(fileName))
+            return analyzerPath;
+        if (!_directories.TryGetValue(directory, out var shadowDirectory))
+        {
+            shadowDirectory = Path.Combine(_root, Hash(directory));
+            try
+            {
+                Directory.CreateDirectory(shadowDirectory);
+                foreach (var source in Directory.EnumerateFiles(directory))
+                {
+                    var extension = Path.GetExtension(source);
+                    if (!extension.Equals(".dll", StringComparison.OrdinalIgnoreCase) &&
+                        !extension.Equals(".json", StringComparison.OrdinalIgnoreCase) &&
+                        !extension.Equals(".config", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    try
+                    {
+                        File.Copy(
+                            source,
+                            Path.Combine(shadowDirectory, Path.GetFileName(source)),
+                            overwrite: true);
+                    }
+                    catch
+                    {
+                        // best effort
+                    }
+                }
+            }
+            catch
+            {
+                return analyzerPath;
+            }
+            _directories[directory] = shadowDirectory;
+        }
+        var shadow = Path.Combine(shadowDirectory, fileName);
+        return File.Exists(shadow) ? shadow : analyzerPath;
+    }
+
+    private static string Hash(string value)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+        return Convert.ToHexString(bytes, 0, 8);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_root))
+                Directory.Delete(_root, recursive: true);
+        }
+        catch
+        {
+            // loaded assemblies keep the shadow directory locked; it lives under temp
+        }
+    }
+
+    private sealed class ShadowLoader : IAnalyzerAssemblyLoader
+    {
+        public void AddDependencyLocation(string fullPath)
+        {
+        }
+
+        public Assembly LoadFromPath(string fullPath)
+        {
+            var directory = Path.GetDirectoryName(fullPath);
+            if (string.IsNullOrEmpty(directory))
+                return Assembly.LoadFrom(fullPath);
+            var context = new ShadowLoadContext(directory);
+            return context.LoadFromAssemblyPath(fullPath);
+        }
+    }
+
+    private sealed class ShadowLoadContext : AssemblyLoadContext
+    {
+        private readonly string _directory;
+
+        public ShadowLoadContext(string directory)
+            : base(isCollectible: false)
+        {
+            _directory = directory;
+        }
+
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            var candidate = Path.Combine(_directory, assemblyName.Name + ".dll");
+            return File.Exists(candidate) ? LoadFromAssemblyPath(candidate) : null;
+        }
+    }
+}
+
+internal static class AnalyzerShadowing
+{
+    public static Project CreateShadowProject(AnalyzerShadow shadow, Project project)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var references = new List<AnalyzerReference>();
+        foreach (var reference in project.AnalyzerReferences)
+        {
+            if (reference is AnalyzerFileReference fileReference &&
+                File.Exists(fileReference.FullPath))
+            {
+                if (!seen.Add(Path.GetFileName(fileReference.FullPath)))
+                    continue;
+                var shadowPath = shadow.Copy(fileReference.FullPath);
+                references.Add(new AnalyzerFileReference(shadowPath, shadow.Loader));
+            }
+            else
+            {
+                references.Add(reference);
+            }
+        }
+        var solution = project.Solution.WithProjectAnalyzerReferences(project.Id, references);
+        return solution.GetProject(project.Id) ?? project;
+    }
+}
+
 internal sealed class Request
 {
-    public int Id { get; set; }
-    public string Type { get; set; } = "";
+    public int Id { get; set; }    public string Type { get; set; } = "";
     public string? Project { get; set; }
     public string? Tfm { get; set; }
     public List<string>? Tfms { get; set; }
@@ -125,6 +264,7 @@ internal sealed class ClassifiedSpanInfo
 internal sealed class WorkspaceSession : IDisposable
 {
     private MSBuildWorkspace? _workspace;
+    private AnalyzerShadow? _shadow;
     private readonly Dictionary<string, Project> _byTfm = new(StringComparer.OrdinalIgnoreCase);
 
     public string? ProjectPath { get; private set; }
@@ -198,9 +338,10 @@ internal sealed class WorkspaceSession : IDisposable
         if (_workspace is null)
             throw new InvalidOperationException("no project open");
         var project = GetProject(tfm);
+        var shadowProject = ShadowProject(project);
         var started = Stopwatch.StartNew();
         var analyzers = Util.AnalyzerNames(project);
-        var docs = await Util.GeneratedDocsAsync(project);
+        var docs = await Util.GeneratedDocsAsync(shadowProject);
         return new TfmResult(tfm, analyzers, docs, started.ElapsedMilliseconds)
         {
             AdditionalFiles = Util.AdditionalFiles(project),
@@ -220,7 +361,7 @@ internal sealed class WorkspaceSession : IDisposable
         if (_workspace is null)
             throw new InvalidOperationException("no project open");
         var project = GetProject(tfm);
-        return await Util.ClassifyProjectAsync(project, document);
+        return await Util.ClassifyProjectAsync(ShadowProject(project), document);
     }
 
     public bool TryApplyChanges(IEnumerable<FileChange> files, out bool missing)
@@ -263,8 +404,16 @@ internal sealed class WorkspaceSession : IDisposable
 
     public string ProjectName => ProjectPath is null ? "" : Path.GetFileNameWithoutExtension(ProjectPath);
 
+    private Project ShadowProject(Project project)
+    {
+        _shadow ??= new AnalyzerShadow();
+        return AnalyzerShadowing.CreateShadowProject(_shadow, project);
+    }
+
     public void Dispose()
     {
+        _shadow?.Dispose();
+        _shadow = null;
         _workspace?.Dispose();
         _workspace = null;
         _byTfm.Clear();
@@ -286,6 +435,7 @@ internal sealed class WorkspaceSession : IDisposable
 internal sealed class SolutionSession : IDisposable
 {
     private MSBuildWorkspace? _workspace;
+    private AnalyzerShadow? _shadow;
     private readonly Dictionary<string, Dictionary<string, Project>> _byPath =
         new(StringComparer.OrdinalIgnoreCase);
     private List<string> _wanted = [];
@@ -397,9 +547,11 @@ internal sealed class SolutionSession : IDisposable
         if (project is null)
             throw new InvalidOperationException($"target framework '{tfm}' is not loaded");
 
+        var shadowProject = EnsureShadowed(project);
+
         var started = Stopwatch.StartNew();
         var analyzers = Util.AnalyzerNames(project);
-        var docs = await Util.GeneratedDocsAsync(project);
+        var docs = await Util.GeneratedDocsAsync(shadowProject);
         return new TfmResult(tfm, analyzers, docs, started.ElapsedMilliseconds)
         {
             Project = path,
@@ -471,11 +623,19 @@ internal sealed class SolutionSession : IDisposable
         if (project is null)
             throw new InvalidOperationException($"target framework '{tfm}' is not loaded");
 
-        return await Util.ClassifyProjectAsync(project, document);
+        return await Util.ClassifyProjectAsync(EnsureShadowed(project), document);
+    }
+
+    private Project EnsureShadowed(Project project)
+    {
+        _shadow ??= new AnalyzerShadow();
+        return AnalyzerShadowing.CreateShadowProject(_shadow, project);
     }
 
     public void Dispose()
     {
+        _shadow?.Dispose();
+        _shadow = null;
         _workspace?.Dispose();
         _workspace = null;
         _byPath.Clear();
