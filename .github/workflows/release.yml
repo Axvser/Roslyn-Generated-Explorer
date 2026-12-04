@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
@@ -92,3 +93,9 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish to Marketplace
+        if: steps.version.outputs.changed == 'true'
+        run: >
+          npx --yes @vscode/vsce publish --oidc
+          --packagePath "roslyn-generated-explorer-${{ steps.version.outputs.version }}.vsix"
