@@ -152,24 +152,35 @@ internal static class AnalyzerShadowing
 {
     public static Project CreateShadowProject(AnalyzerShadow shadow, Project project)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var references = new List<AnalyzerReference>();
-        foreach (var reference in project.AnalyzerReferences)
+        var solution = project.Solution;
+        var ids = new HashSet<ProjectId> { project.Id };
+        foreach (var id in solution.GetProjectDependencyGraph()
+                     .GetProjectsThatThisProjectTransitivelyDependsOn(project.Id))
+            ids.Add(id);
+        foreach (var id in ids)
         {
-            if (reference is AnalyzerFileReference fileReference &&
-                File.Exists(fileReference.FullPath))
+            var current = solution.GetProject(id);
+            if (current is null)
+                continue;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var references = new List<AnalyzerReference>();
+            foreach (var reference in current.AnalyzerReferences)
             {
-                if (!seen.Add(Path.GetFileName(fileReference.FullPath)))
-                    continue;
-                var shadowPath = shadow.Copy(fileReference.FullPath);
-                references.Add(new AnalyzerFileReference(shadowPath, shadow.Loader));
+                if (reference is AnalyzerFileReference fileReference &&
+                    File.Exists(fileReference.FullPath))
+                {
+                    if (!seen.Add(Path.GetFileName(fileReference.FullPath)))
+                        continue;
+                    var shadowPath = shadow.Copy(fileReference.FullPath);
+                    references.Add(new AnalyzerFileReference(shadowPath, shadow.Loader));
+                }
+                else
+                {
+                    references.Add(reference);
+                }
             }
-            else
-            {
-                references.Add(reference);
-            }
+            solution = solution.WithProjectAnalyzerReferences(id, references);
         }
-        var solution = project.Solution.WithProjectAnalyzerReferences(project.Id, references);
         return solution.GetProject(project.Id) ?? project;
     }
 }
