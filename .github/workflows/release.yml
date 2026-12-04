@@ -96,6 +96,14 @@ jobs:
 
       - name: Publish to Marketplace
         if: steps.version.outputs.changed == 'true'
-        run: >
-          npx --yes @vscode/vsce publish --oidc
-          --packagePath "roslyn-generated-explorer-${{ steps.version.outputs.version }}.vsix"
+        shell: pwsh
+        run: |
+          $vsix = "roslyn-generated-explorer-${{ steps.version.outputs.version }}.vsix"
+          $lines = & npx --yes @vscode/vsce publish --oidc --packagePath $vsix 2>&1
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $text = (($lines | Out-String).Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            Write-Output "::error title=Marketplace publish failed::$text"
+            exit $code
+          }
