@@ -80,7 +80,7 @@ jobs:
       - name: Package VSIX
         if: steps.version.outputs.changed == 'true'
         run: >
-          npx --yes @vscode/vsce package
+          npx --yes @vscode/vsce@4.1.1 package
           -o "roslyn-generated-explorer-${{ steps.version.outputs.version }}.vsix"
 
       - name: Create GitHub Release
@@ -99,7 +99,7 @@ jobs:
         shell: pwsh
         run: |
           $vsix = "roslyn-generated-explorer-${{ steps.version.outputs.version }}.vsix"
-          $lines = & npx --yes @vscode/vsce publish --oidc --packagePath $vsix 2>&1
+          $lines = & npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath $vsix 2>&1
           $code = $LASTEXITCODE
           $lines | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) {
